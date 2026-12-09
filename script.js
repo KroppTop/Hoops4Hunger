@@ -72,6 +72,7 @@ if (form) {
   const status = document.getElementById("form-status");
   const button = document.getElementById("submit-btn");
   const buttonLabel = button.textContent;
+  const formOpenedAt = performance.now();
 
   const show = (text, kind, html = false) => {
     status[html ? "innerHTML" : "textContent"] = text;
@@ -116,6 +117,8 @@ if (form) {
     }
 
     const data = new FormData(form);
+    // How long the form was open; the server treats instant submissions as bots.
+    data.set("elapsed", String(Math.round(performance.now() - formOpenedAt)));
     button.disabled = true;
     button.textContent = "Submitting…";
     show("", "");

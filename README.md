@@ -81,8 +81,15 @@ If Reach is down or rejects the contact, the registration still goes through and
 2. **Create the mailbox** hello@hoops4hunger.com in Hostinger Email if it doesn't exist, so registration emails are sent from your own domain.
 3. **Generate a Hostinger API token** in hPanel (Hostinger's guide: [How to use the Reach public API](https://www.hostinger.com/support/?p=20452)).
 4. **Create the private settings file.** Copy `api/config.sample.php` to `h4h-config.php` in the folder **above** `public_html` and paste in your token. (`api/config.php` also works; `api/.htaccess` blocks it from the web.) Never commit this file; `.gitignore` already excludes it.
-5. **Optional:** to tag registrants in Reach (e.g. "2027 Teams"), put the tag's UUID in `reach_tag_uuids`.
-6. **Test it:** submit a registration with your own email, then check your inbox (and spam folder, the first time) and your Reach contacts.
+5. **Keep registration emails out of spam:** put the hello@hoops4hunger.com mailbox password in `smtp_pass` in that same settings file. The emails are then sent through the mailbox itself (smtp.hostinger.com), signed for the domain, instead of the server's `mail()`, which tends to land in spam. If sending through the mailbox fails, the form falls back to `mail()` and writes the reason to `api/mail-errors.log`.
+6. **Optional:** to tag registrants in Reach (e.g. "2027 Teams"), put the tag's UUID in `reach_tag_uuids`.
+7. **Test it:** submit a registration with your own email, then check your inbox (and spam folder, the first time) and your Reach contacts.
+
+### Spam bots
+
+The form quietly drops sign-ups that look automated: a hidden field filled in, the form submitted within 4 seconds of opening the page, or a gibberish team or captain name (one long run of letters with a capital in the middle, like "GlebtihonniaqwKC"). Bots still see the normal thank-you message. Each blocked attempt is written to `api/blocked-registrations.log` (not visible on the web), so a real team caught by mistake can be added by hand. A submission sent without the page's script (JavaScript off or an old cached page) gets an error asking them to refresh, email or call.
+
+To hide a team name from Current Entrants without editing the server file, add it to `TEAMS_HIDDEN` in `api/teams-lib.php`.
 
 If double opt-in is turned on in Reach, captains get a confirmation email and show as "pending" until they confirm.
 

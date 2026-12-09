@@ -38,6 +38,12 @@ $config += [
     'notify_to'       => 'hello@hoops4hunger.com',
     'mail_from'       => 'hello@hoops4hunger.com',
     'mail_from_name'  => 'Hoops for Hunger Website',
+    // Send through the hello@ mailbox so the email is signed (DKIM) and passes SPF,
+    // instead of PHP mail(), which lands in spam. Leave smtp_pass empty to use mail().
+    'smtp_host'       => 'smtp.hostinger.com',
+    'smtp_port'       => 465,
+    'smtp_user'       => '',   // defaults to mail_from
+    'smtp_pass'       => '',
 ];
 
 // ---------- Helpers ----------
@@ -81,6 +87,92 @@ function toE164(string $phone): ?string
     if (!$hasPlus && strlen($digits) === 11 && $digits[0] === '1') return '+' . $digits;
     if ($hasPlus && strlen($digits) >= 7 && strlen($digits) <= 15) return '+' . $digits;
     return null;
+}
+
+/**
+ * Send a plain-text email through the hello@ mailbox over SMTP (SSL, port 465).
+ * Returns [ok, error message].
+ */
+function smtpSend(array $config, string $to, string $subject, string $body, string $replyTo): array
+{
+    $user = $config['smtp_user'] !== '' ? $config['smtp_user'] : $config['mail_from'];
+    $from = $config['mail_from'];
+    $domain = substr(strrchr($from, '@') ?: '@localhost', 1);
+
+    $sock = @stream_socket_client(
+        'ssl://' . $config['smtp_host'] . ':' . (int)$config['smtp_port'],
+        $errno, $errstr, 15, STREAM_CLIENT_CONNECT,
+        stream_context_create(['ssl' => ['verify_peer' => true, 'verify_peer_name' => true]])
+    );
+    if (!$sock) {
+        return [false, "SMTP connect failed: $errstr ($errno)"];
+    }
+    stream_set_timeout($sock, 15);
+
+    $read = function () use ($sock): string {
+        $out = '';
+        while (($line = fgets($sock, 1024)) !== false) {
+            $out .= $line;
+            if (strlen($line) < 4 || $line[3] === ' ') break; // last line of a multi-line reply
+        }
+        return $out;
+    };
+    $cmd = function (string $line, array $expect) use ($sock, $read): string {
+        if ($line !== '') fwrite($sock, $line . "\r\n");
+        $reply = $read();
+        if (!in_array((int)substr($reply, 0, 3), $expect, true)) {
+            throw new RuntimeException(trim($reply) ?: 'no reply from server');
+        }
+        return $reply;
+    };
+
+    try {
+        $cmd('', [220]);
+        $cmd('EHLO ' . $domain, [250]);
+        $cmd('AUTH LOGIN', [334]);
+        $cmd(base64_encode($user), [334]);
+        $cmd(base64_encode((string)$config['smtp_pass']), [235]);
+        $cmd("MAIL FROM:<$from>", [250]);
+        $cmd("RCPT TO:<$to>", [250, 251]);
+        $cmd('DATA', [354]);
+
+        $headers = [
+            'Date: ' . date('r'),
+            'From: =?UTF-8?B?' . base64_encode($config['mail_from_name']) . "?= <$from>",
+            "To: <$to>",
+            "Reply-To: <$replyTo>",
+            'Subject: =?UTF-8?B?' . base64_encode($subject) . '?=',
+            'Message-ID: <' . bin2hex(random_bytes(12)) . "@$domain>",
+            'MIME-Version: 1.0',
+            'Content-Type: text/plain; charset=UTF-8',
+            'Content-Transfer-Encoding: 8bit',
+        ];
+        $text = str_replace(["\r\n", "\r"], "\n", $body);
+        $text = preg_replace('/^\./m', '..', $text) ?? $text; // dot-stuffing
+        $cmd(implode("\r\n", $headers) . "\r\n\r\n" . str_replace("\n", "\r\n", $text) . "\r\n.", [250]);
+        $cmd('QUIT', [221]);
+        return [true, ''];
+    } catch (Throwable $e) {
+        return [false, 'SMTP error: ' . $e->getMessage()];
+    } finally {
+        fclose($sock);
+    }
+}
+
+/** Write a line to a private log next to this file (blocked from the web by api/.htaccess). */
+function privateLog(string $file, string $line): void
+{
+    @file_put_contents(__DIR__ . '/' . $file, date('c') . '  ' . $line . "\n", FILE_APPEND | LOCK_EX);
+}
+
+/**
+ * Gibberish names that spam bots generate, like "GlebtihonniaqwKC":
+ * one long run of letters with no spaces and a capital letter in the middle.
+ */
+function looksLikeBotName(string $name): bool
+{
+    return (bool)preg_match('/^[A-Za-z]{12,}$/', $name)
+        && (bool)preg_match('/[a-z][A-Z]/', $name);
 }
 
 function addToReach(array $config, array $contact): array
@@ -158,6 +250,31 @@ if (strlen(preg_replace('/\D+/', '', $phone) ?? '') < 7) {
     respond(false, 'Please enter a valid phone number.', 422);
 }
 
+// ---------- Bot checks ----------
+// The page's script records how long the form was open. Bots post straight to this
+// file without loading the page, or submit within a second or two.
+$elapsedRaw = field('elapsed', 20);
+$elapsed = ctype_digit($elapsedRaw) ? (int)$elapsedRaw : null;
+$botReason = null;
+if ($elapsed === null) {
+    $botReason = 'form submitted without the page script';
+} elseif ($elapsed < 4000) {
+    $botReason = "form filled in {$elapsed} ms";
+} elseif (looksLikeBotName($team) || looksLikeBotName($captain)) {
+    $botReason = 'gibberish team or captain name';
+}
+if ($botReason !== null) {
+    // Kept privately so a real team caught by mistake can be added by hand.
+    privateLog('blocked-registrations.log', "BLOCKED ($botReason): team=\"$team\" captain=\"$captain\" email=$email phone=$phone");
+    if ($elapsed === null) {
+        // Could be a real person with JavaScript off or an old cached copy of the page:
+        // tell them how to get through instead of pretending it worked.
+        respond(false, 'Sorry, we could not take your registration. Please refresh the page and try again, or email hello@hoops4hunger.com or call (920) 658-3029.', 400);
+    }
+    // Bots get the normal thank-you so they don't learn they were blocked.
+    respond(true, "Thanks, $captain! $team is registered. Remember to bring one paper bag of nonperishable food to check-in.");
+}
+
 // ---------- 1. Add captain to Hostinger Reach ----------
 $nameParts = preg_split('/\s+/', $captain, 2) ?: [$captain];
 $e164 = toE164($phone);
@@ -203,22 +320,33 @@ $lines = [
     'Submitted: ' . date('l, F j, Y g:i A T'),
     'Reply to this email to reach the captain directly.',
 ];
-$fromName = '=?UTF-8?B?' . base64_encode($config['mail_from_name']) . '?=';
-$headers = [
-    'From: ' . $fromName . ' <' . $config['mail_from'] . '>',
-    'Reply-To: ' . $email,
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'X-Mailer: Hoops4Hunger-Website',
-];
-$encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
-$mailOk = @mail(
-    $config['notify_to'],
-    $encodedSubject,
-    str_replace("\n", "\r\n", implode("\n", $lines)),
-    implode("\r\n", $headers),
-    '-f' . $config['mail_from']
-);
+$body = implode("\n", $lines);
+$mailOk = false;
+if ((string)$config['smtp_pass'] !== '') {
+    [$mailOk, $smtpErr] = smtpSend($config, $config['notify_to'], $subject, $body, $email);
+    if (!$mailOk) {
+        privateLog('mail-errors.log', "$smtpErr (team: $team)");
+    }
+}
+if (!$mailOk) {
+    // No mailbox password set, or SMTP failed: fall back to the server's mail().
+    // This works but tends to land in spam.
+    $fromName = '=?UTF-8?B?' . base64_encode($config['mail_from_name']) . '?=';
+    $headers = [
+        'From: ' . $fromName . ' <' . $config['mail_from'] . '>',
+        'Reply-To: ' . $email,
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=UTF-8',
+        'X-Mailer: Hoops4Hunger-Website',
+    ];
+    $mailOk = @mail(
+        $config['notify_to'],
+        '=?UTF-8?B?' . base64_encode($subject) . '?=',
+        str_replace("\n", "\r\n", $body),
+        implode("\r\n", $headers),
+        '-f' . $config['mail_from']
+    );
+}
 if (!$mailOk) {
     error_log('[hoops4hunger] Notification email failed for team ' . $team);
 }

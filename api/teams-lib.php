@@ -14,6 +14,9 @@ const TEAMS_FILE = __DIR__ . '/data/teams.json';
 /** Teams that registered before the online form existed. Used to start the list. */
 const TEAMS_SEED = ['Shrek', 'Team Perspiration', 'The Golden Girls', 'Triple Threat'];
 
+/** Spam sign-ups kept out of the public list (matched ignoring case). */
+const TEAMS_HIDDEN = ['GlebtihonniaqwKC'];
+
 /** Read the list: [['name' => ..., 'added' => ISO date], ...] in sign-up order. */
 function teams_read(): array
 {

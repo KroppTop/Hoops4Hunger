@@ -15,6 +15,7 @@ header('X-Content-Type-Options: nosniff');
 $names = array_values(array_filter(array_map(
     fn($t) => trim((string)($t['name'] ?? '')),
     teams_read()
-), fn($n) => $n !== ''));
+), fn($n) => $n !== ''
+    && !in_array(mb_strtolower($n), array_map('mb_strtolower', TEAMS_HIDDEN), true)));
 
 echo json_encode(['count' => count($names), 'teams' => $names], JSON_UNESCAPED_UNICODE);

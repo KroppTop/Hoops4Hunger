@@ -21,4 +21,8 @@ return [
     'notify_to'      => 'hello@hoops4hunger.com',
     'mail_from'      => 'hello@hoops4hunger.com',
     'mail_from_name' => 'Hoops for Hunger Website',
+
+    // Password of the hello@hoops4hunger.com mailbox (hPanel > Emails). With it, registration
+    // emails are sent through that mailbox and don't land in spam. Leave empty to use PHP mail().
+    'smtp_pass'      => '',
 ];
